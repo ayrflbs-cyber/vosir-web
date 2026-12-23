@@ -1,5 +1,6 @@
 import * as Z from './sandi.js';
 import { sambung } from './server.js';
+import * as T from './telepon.js';
 
 const J = 36e5, HARI = 24 * J, $ = s => document.querySelector(s), view = $('#view');
 const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
@@ -47,7 +48,8 @@ async function pasang(p) {
     try { p.n = String(await Z.buka(r.kunci, v, p.id + '|nama|' + p.uid)).slice(0, 20); simpan(); gambarAman(); } catch { /* nama tidak sah diabaikan */ }
   });
   const l2 = B.on(`ruang/${p.id}/pesan`, v => terima(p, r, v), () => { r.mati = true; r.m = []; r.cache.clear(); gambarAman(); });
-  r.lepas = () => { l1(); l2(); };
+  const l3 = B.on(`ruang/${p.id}/telepon`, v => adaTelepon(p, r, v).catch(() => {}));
+  r.lepas = () => { l1(); l2(); l3(); };
 }
 async function terima(p, r, v) {
   const no = ++r.nomor, out = [], tua = {};
@@ -87,6 +89,77 @@ async function kirim(x) {
   await B.set(`ruang/${p.id}/pesan/${id}`, q);
 }
 async function kirimNama(p) { const r = R.get(p.id); if (r?.kunci) B.set(`ruang/${p.id}/nama/${B.uid}`, await Z.tutup(r.kunci, P.nama.trim(), p.id + '|nama|' + B.uid)).catch(() => {}); }
+
+// ---------- Telepon ----------
+const BATAS = 15 * 60, DERING = 45e3;
+const jam = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const jalur = p => `ruang/${p.id}/telepon`;
+const ikatT = (p, id, siapa) => [p.id, 'telepon', id, siapa].join('|');
+const lama = t => t.mulai ? (Date.now() - t.mulai) / 1000 : 0;
+function kabar(t) {
+  return k => {
+    if (S.tel !== t) return; clearTimeout(t.putus);
+    if (k === 'connected') { if (!t.mulai) { t.mulai = Date.now(); t.st = 'bicara'; T.diam(); T.speaker(t.spk); if (S.at === 'telp') draw(); } }
+    else if (k === 'failed') gagalSambung(t); else if (k === 'disconnected') t.putus = setTimeout(() => gagalSambung(t), 10000);
+  };
+}
+const gagalSambung = t => t.mulai ? akhiri(t, 'Panggilan terputus', 'Sambungan internetnya hilang. Coba telepon lagi.') : akhiri(t, 'Belum bisa tersambung', 'Jaringan kalian tidak bisa saling terhubung langsung. Coba salah satu pindah ke Wi-Fi, lalu telepon lagi.');
+async function ambilMik(t) {
+  try { t.mik = await T.mikrofon(); } catch { akhiri(t, 'Mikrofon belum diizinkan', 'Izinkan mikrofon untuk Vosir di pengaturan HP, lalu coba lagi.'); return false; }
+  if (S.tel !== t) { T.matikan(t.mik); return false; } return true;
+}
+async function telepon(p) {
+  if (S.tel) return; const r = R.get(p.id), t = S.tel = { p, arah: 'keluar', st: 'siap', id: Z.acak(8) }; S.at = 'telp'; S.sheet = null; draw();
+  if (!await ambilMik(t)) return;
+  try {
+    T.mulaiMode(); t.pc = T.sambungan(t.mik, kabar(t)); const o = await Z.tutup(r.kunci, await T.tawaran(t.pc), ikatT(p, t.id, B.uid)); if (S.tel !== t) return;
+    if (r.tel) await B.set(jalur(p), null); if (S.tel !== t) return;
+    t.st = 'panggil'; t.sejak = Date.now(); t.ada = true; T.bunyikan(false); draw();
+    await B.set(jalur(p), { i: t.id, f: B.uid, s: B.cap, o });
+  } catch (e) { akhiri(t, 'Belum bisa menelepon', /denied/i.test(e?.message + e?.code) ? 'Server belum mengizinkan telepon. Aturan di Firebase perlu diperbarui.' : 'Periksa internet, lalu coba lagi.'); }
+}
+async function jawab() {
+  const t = S.tel; if (t?.st !== 'dering') return; T.diam(); t.st = 'sambung'; t.sejak = Date.now(); draw();
+  if (!await ambilMik(t)) return;
+  try {
+    T.mulaiMode(); t.pc = T.sambungan(t.mik, kabar(t)); const j = await Z.tutup(R.get(t.p.id).kunci, await T.jawaban(t.pc, t.o), ikatT(t.p, t.id, B.uid));
+    if (S.tel === t) await B.set(jalur(t.p) + '/j', j);
+  } catch { akhiri(t, 'Belum bisa tersambung', 'Periksa internet, lalu coba lagi.'); }
+}
+// Setiap perubahan data penyambungan di server lewat sini, dari dua arah.
+async function adaTelepon(p, r, v) {
+  r.tel = v; let t = S.tel; const buang = () => B.set(jalur(p), null).catch(() => {});
+  if (!v) { if (t?.p === p && t.ada) t.mulai ? akhiri(t, 'Panggilan selesai', `Kalian bicara selama ${jam(lama(t))}.`) : t.arah === 'keluar' ? akhiri(t, 'Tidak dijawab', `${nm(p)} belum bisa menerima telepon.`) : akhiri(t); return; }
+  if (v.f === B.uid) {
+    if (t?.id !== v.i) return buang(); // sisa panggilan lama dari HP ini
+    if (v.j && !t.dijawab) {
+      t.dijawab = true; T.diam(); t.st = 'sambung'; t.sejak = Date.now(); draw();
+      try { await T.terimaJawaban(t.pc, String(await Z.buka(r.kunci, v.j, ikatT(p, t.id, p.uid)))); } catch { akhiri(t, 'Panggilan dihentikan', 'Data penyambungannya tidak bisa dipastikan aman.'); }
+    }
+    return;
+  }
+  if (t?.id === v.i) return;
+  if (v.j || now() - v.s > DERING) { if (t?.p !== p) buang(); return; }
+  let o; try { o = String(await Z.buka(r.kunci, v.o, ikatT(p, v.i, p.uid))); } catch { return buang(); }
+  if (r.tel?.i !== v.i) return; t = S.tel;
+  if (t) { if (t.p === p && t.arah === 'keluar' && !t.dijawab) { t.ada = false; akhiri(t); } else return buang(); } // sama-sama menelepon, atau sedang sibuk
+  S.tel = { p, id: v.i, o, arah: 'masuk', st: 'dering', sejak: Date.now(), ada: true, dari: [S.at, S.id] }; S.at = 'telp'; S.sheet = null; $('#notif').hidden = true; T.bunyikan(true); draw();
+}
+function akhiri(t, judul, x) {
+  if (!t || S.tel !== t) return; S.tel = null; clearTimeout(t.putus); T.diam(); T.matikan(t.mik); if (t.pc) { t.pc.onconnectionstatechange = null; t.pc.close(); } T.tutupMode();
+  if (t.ada && R.get(t.p.id)?.tel) B.set(jalur(t.p), null).catch(() => {});
+  if (S.at === 'telp') { if (t.arah === 'masuk' && !t.mulai) [S.at, S.id] = t.dari; else { S.at = 'chat'; S.id = t.p.id; } }
+  if (judul) gagal(x, judul); draw(); if (S.at === 'chat') tandai();
+}
+function detikTelepon() {
+  const t = S.tel; if (!t) return; const d = Date.now() - t.sejak;
+  if (t.st === 'panggil' && d > DERING) return akhiri(t, 'Tidak dijawab', `Untuk sekarang telepon hanya berdering kalau ${nm(t.p)} sedang membuka Vosir. Kirim pesan dulu supaya dia siap.`);
+  if (t.st === 'dering' && d > DERING + 5000) return akhiri(t);
+  if (t.st === 'sambung' && d > 25e3) return gagalSambung(t);
+  if (t.mulai && lama(t) >= BATAS) return akhiri(t, 'Waktu telepon habis', 'Satu panggilan paling lama 15 menit. Kalian bisa langsung menelepon lagi.');
+  tulisJam();
+}
+function tulisJam() { const t = S.tel, c = $('#clock'); if (!t || !c) return; c.textContent = { siap: 'Menyiapkan...', panggil: 'Memanggil', dering: 'Meneleponmu', sambung: 'Menyambungkan...', bicara: jam(lama(t)) }[t.st]; $('#batas').textContent = t.mulai ? 'Sisa ' + jam(Math.max(0, BATAS - lama(t))) : t.arah === 'keluar' ? 'Maksimal 15 menit' : ''; }
 
 // ---------- Undangan ----------
 async function buatKode() {
@@ -142,8 +215,13 @@ const V = {
   },
   chat() {
     const p = who(), mati = R.get(p.id)?.mati;
-    return `<header class="bar c">${ib('list', 'back', 'Kembali')}<h2>${esc(nm(p))}</h2><div class="rt">${ib('menu', 'more', 'Opsi')}</div></header><div class="grow pad" id="log" aria-live="polite"></div>
+    return `<header class="bar c">${ib('list', 'back', 'Kembali')}<h2>${esc(nm(p))}</h2><div class="rt">${mati ? '' : ib('telp', 'tel', 'Telepon')}${ib('menu', 'more', 'Opsi')}</div></header><div class="grow pad" id="log" aria-live="polite"></div>
     ${mati ? '<p class="stat" style="border:0;padding-bottom:18px">Obrolan ini sudah ditutup. Ketuk titik tiga untuk menghapus kotaknya.</p>' : `<form class="write pad" id="form"><button type="button" class="ic one" data-do="once" aria-pressed="${S.once}" aria-label="Pesan sekali baca">1x</button><input id="text" autocomplete="off" maxlength="1000" enterkeyhint="send" aria-label="Tulis pesan" placeholder="${S.once ? 'Sekali baca' : `Hilang dalam ${P.hour} jam`}" value="${esc(S.drafts[p.id] || '')}"><button class="ic send" aria-label="Kirim">${ic('up')}</button></form>`}`;
+  },
+  telp() {
+    const t = S.tel, p = t.p, samar = t.st === 'dering' && (P.sembunyi || p.sem), n = samar ? 'Panggilan masuk' : nm(p), k = (d, i, l, a = '', c = '') => `<button class="${c}" data-do="${d}" ${a}><i>${ic(i)}</i>${l}</button>`;
+    return `<div class="phone pad"><div><span class="av" aria-hidden="true">${samar ? MARK : esc([...n][0].toUpperCase())}</span><h2>${esc(n)}</h2><div class="clock" id="clock"></div><div class="clock" id="batas" style="font-size:15px"></div></div>
+    <div class="row">${t.st === 'dering' ? k('tolak', 'x', 'Tolak') + k('jawab', 'tel', 'Jawab', '', 'end') : k('bisu', 'mic', 'Bisukan', `aria-pressed="${!!t.bisu}"`) + (T.adaSpeaker() ? k('spk', 'spk', 'Speaker', `aria-pressed="${!!t.spk}"`) : '') + k('tolak', 'x', 'Akhiri', '', 'end')}</div></div>`;
   },
   invite() {
     return `<header class="bar">${ib('list', 'back', 'Kembali')}<h2>Undang orang</h2></header><div class="grow pad invite"><div class="card"><h3>Kode kamu</h3><p>${S.kodeErr || 'Sekali pakai, berlaku 1 jam'}</p><div class="big">${S.code ? S.code.slice(0, 3) + '-' + S.code.slice(3) : '···'}</div><button class="small" data-do="kode">Buat kode baru</button></div>
@@ -154,9 +232,9 @@ const batal = '<div class="group"><button class="strong" data-do="close">Batal</
 const tanya = (h, p, d, l) => `<div class="group"><div class="info"><h3>${h}</h3><p>${p}</p></div><button class="strong" data-do="${d}">${l}</button></div>` + batal;
 const paham = '<button class="strong" data-do="close">Mengerti</button></div>';
 const sheets = {
-  panduan: () => `<div class="group"><div class="info" style="text-align:left"><h3>Bicara. Lalu hilang.</h3><p><b>Garis di kotak:</b> sisa waktu. Mulai berjalan setelah pesan dibuka.</p><p><b>Ikon mata:</b> membuka atau menutup cuplikan di halaman depan.</p><p><b>Tombol 1x:</b> pesan hanya bisa dibaca sekali.</p><p><b>Ketuk pesanmu:</b> menghapusnya untuk kita berdua.</p><p><b>Layar:</b> orang tetap bisa memotret layar dengan HP lain.</p></div>` + paham,
+  panduan: () => `<div class="group"><div class="info" style="text-align:left"><h3>Bicara. Lalu hilang.</h3><p><b>Garis di kotak:</b> sisa waktu. Mulai berjalan setelah pesan dibuka.</p><p><b>Ikon mata:</b> membuka atau menutup cuplikan di halaman depan.</p><p><b>Tombol 1x:</b> pesan hanya bisa dibaca sekali.</p><p><b>Ketuk pesanmu:</b> menghapusnya untuk kita berdua.</p><p><b>Telepon:</b> paling lama 15 menit. Suara langsung antar HP, jadi temanmu bisa mengetahui alamat internet (IP) kamu.</p><p><b>Layar:</b> orang tetap bisa memotret layar dengan HP lain.</p></div>` + paham,
   satu: () => `<div class="group"><div class="info"><h3>Sekali baca menyala</h3><p>Pesan berikutnya hanya bisa dibaca sekali. Ketuk 1x lagi untuk mematikan.</p></div>` + paham,
-  galat: () => `<div class="group"><div class="info"><h3>Belum berhasil</h3><p>${esc(S.err)}</p></div>` + paham,
+  galat: () => `<div class="group"><div class="info"><h3>${esc(S.judul)}</h3><p>${esc(S.err)}</p></div>` + paham,
   nama: () => `<div class="group"><div class="info"><h3>Ganti nama</h3><p>Hanya terlihat di HP kamu.</p><input class="code" id="nb" maxlength="20" autocomplete="off" aria-label="Nama baru" value="${esc(nm(who()))}"></div><button class="strong" data-do="simpanNama">Simpan</button></div>` + batal,
   cek: () => `<div class="group"><div class="info"><h3>Cek keamanan</h3><p>Cocokkan angka ini dengan ${esc(nm(who()))} secara langsung atau lewat telepon. Kalau sama, tidak ada yang menyusup.</p><p class="sidik">${S.angka || ''}</p></div>` + paham,
   bersih: () => tanya('Hapus semua data?', 'Semua obrolan hilang dari HP kamu dan temanmu. Kamu harus bertukar kode lagi.', 'bersih', 'Hapus semua'),
@@ -179,18 +257,18 @@ let atL;
 function draw() {
   document.documentElement.dataset.mode = P.mode; document.documentElement.style.setProperty('--fs', [16, 18, 22][P.fs] + 'px');
   if (!B) return;
-  if (S.at === 'chat' && !who()) S.at = 'list';
+  if (S.at === 'chat' && !who() || S.at === 'telp' && !S.tel) S.at = 'list';
   if (S.buka && (S.at !== 'chat' || S.bukaDi !== S.id)) tutupSekali();
   const gs = atL === S.at ? $('.invite')?.scrollTop || 0 : 0, sl = $('#pager')?.scrollLeft || 0; atL = S.at;
   view.className = S.at === 'chat' ? '' : 'plan';
   view.innerHTML = (S.online ? '' : '<div class="stat" role="status">Menyambungkan...</div>') + V[S.at]() + (S.sheet ? `<div class="over" data-do="close"><div class="sheet" role="dialog" aria-modal="true">${sheets[S.sheet]()}</div></div>` : '');
-  log(); pick(); if (gs && $('.invite')) $('.invite').scrollTop = gs;
+  log(); pick(); tulisJam(); if (gs && $('.invite')) $('.invite').scrollTop = gs;
   const g = $('#pager'); if (g) { g.scrollLeft = sl; g.onscroll = dots; dots(); }
 }
 function dots() { const g = $('#pager'); if (!g) return; const k = Math.round(g.scrollLeft / g.clientWidth); document.querySelectorAll('.dots i').forEach((e, i) => { e.className = i === k ? 'on' : ''; }); }
 function pick() { if (!$('#num')) return; $('#num').innerHTML = S.pick + '<span>jam</span>'; $('#pakai').textContent = S.pick === P.hour ? 'Sedang dipakai' : 'Pakai ' + S.pick + ' jam'; }
 function tick() {
-  if (!B) return; let ubah = false;
+  if (!B) return; let ubah = false; detikTelepon();
   for (const p of P.people) {
     const r = R.get(p.id); if (!r) continue; const mati = r.m.filter(m => habisPada(m) <= now()); if (!mati.length) continue;
     r.m = r.m.filter(m => !mati.includes(m)); for (const m of mati) r.cache.delete(m.id); ubah = true;
@@ -199,8 +277,8 @@ function tick() {
   if (ubah) { if (S.at === 'chat') log(); else gambarAman(); }
   for (const e of document.querySelectorAll('[data-h]')) { const d = { h: +e.dataset.h, d: +e.dataset.d }, w = frac(d) * 100 + '%'; if ('box' in e.dataset) { e.previousElementSibling.style.setProperty('--p', w); e.textContent = sisa(d.h); } else { e.firstChild.style.setProperty('--p', w); e.lastChild.textContent = sisa(d.h); } }
 }
-const gagal = x => { S.err = x; S.sheet = 'galat'; };
-function lepasObrolan(p) { const r = R.get(p.id); r?.lepas?.(); R.delete(p.id); P.people = P.people.filter(q => q !== p); simpan(); return r?.mati ? Promise.resolve() : B.set('ruang/' + p.id, null); }
+const gagal = (x, j = 'Belum berhasil') => { S.err = x; S.judul = j; S.sheet = 'galat'; };
+function lepasObrolan(p) { if (S.tel?.p === p) akhiri(S.tel); const r = R.get(p.id); r?.lepas?.(); R.delete(p.id); P.people = P.people.filter(q => q !== p); simpan(); return r?.mati ? Promise.resolve() : B.set('ruang/' + p.id, null); }
 
 const act = {
   list() { S.at = 'list'; }, setel() { S.at = 'setel'; }, tersem() { S.at = 'tersem'; }, balik() { S.at = S.dari || 'list'; },
@@ -211,6 +289,8 @@ const act = {
   gantiNama() { S.nb = nm(who()); S.sheet = 'nama'; }, simpanNama() { who().alias = (S.nb || '').trim(); S.sheet = null; },
   sem() { const p = who(); p.sem = !p.sem; S.sheet = null; S.at = 'list'; },
   once() { S.once = !S.once; if (S.once && !P.kenal) { P.kenal = 1; S.sheet = 'satu'; } },
+  telp() { telepon(who()); }, jawab() { jawab(); }, tolak() { akhiri(S.tel); }, spk() { const t = S.tel; t.spk = !t.spk; T.speaker(t.spk); },
+  bisu() { const t = S.tel; t.bisu = !t.bisu; t.mik?.getTracks().forEach(k => { k.enabled = !t.bisu; }); },
   async cek() { S.angka = await Z.sidik(aku.pub, who().pub); S.sheet = 'cek'; },
   async wipe() { S.sheet = null; const a = pesan(who()); if (a.length) await B.update(Object.fromEntries(a.map(m => [`ruang/${S.id}/pesan/${m.id}`, null]))); },
   async lenyap() { S.sheet = null; const m = pesan(who()).find(m => m.id === S.sel && m.me); if (m) await B.set(`ruang/${S.id}/pesan/${m.id}`, bekas(m, 1)); },
@@ -221,9 +301,10 @@ const act = {
     localStorage.removeItem('vosir'); await Z.hapusIdentitas(); await B.keluar(); location.reload();
   }
 };
-async function lakukan(d) { try { const r = act[d](); simpan(); draw(); if (r) { await r; if (d !== 'bersih') draw(); } } catch { gagal('Periksa internet, lalu coba lagi.'); draw(); } }
+async function lakukan(d) { T.siapBunyi(); try { const r = act[d](); simpan(); draw(); if (r) { await r; if (d !== 'bersih') draw(); } } catch { gagal('Periksa internet, lalu coba lagi.'); draw(); } }
 function bukaObrolan(id) { S.id = id; S.at = 'chat'; S.sheet = null; draw(); tandai(); }
 
+document.addEventListener('pointerup', T.siapBunyi);
 view.addEventListener('click', e => {
   const c = s => e.target.closest(s), z = c('[data-fs]'); if (z) { P.fs = +z.dataset.fs; simpan(); return draw(); }
   const q = c('[data-tarik]'); if (q) { S.sel = q.dataset.tarik; S.sheet = 'tarik'; return draw(); }
@@ -261,7 +342,7 @@ document.addEventListener('visibilitychange', () => {
   if (S.at === 'list' && !S.sheet) draw();
 });
 // Dipanggil tombol Kembali di Android. Mengembalikan false kalau sudah di halaman depan.
-window.vosirKembali = () => { if (S.sheet) S.sheet = null; else if (S.at === 'list') return false; else S.at = S.at === 'tersem' ? 'setel' : S.at === 'timer' ? S.dari || 'list' : 'list'; draw(); return true; };
+window.vosirKembali = () => { if (S.at === 'telp') return true; if (S.sheet) S.sheet = null; else if (S.at === 'list') return false; else S.at = S.at === 'tersem' ? 'setel' : S.at === 'timer' ? S.dari || 'list' : 'list'; draw(); return true; };
 
 const layar = (h, t) => { view.className = 'plan'; view.innerHTML = `<div class="empty"><h3>${h}</h3><p>${t}</p></div>`; };
 (async () => {
