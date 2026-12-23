@@ -404,7 +404,11 @@ const layar = (h, t) => { view.className = 'plan'; view.innerHTML = `<div class=
     aku = await Z.identitas(); const b = await (window.vosirUji ? window.vosirUji() : sambung());
     if (!b) return layar('Belum tersambung ke server', 'Isi web/config.js dengan konfigurasi Firebase.');
     B = b;
-  } catch { return layar('Belum bisa tersambung', 'Periksa internet, lalu buka lagi.'); }
+  } catch {
+    // Misalnya HP baru menyala dan internetnya belum siap: dicoba lagi sendiri.
+    addEventListener('online', () => location.reload()); setTimeout(() => location.reload(), 20000);
+    return layar('Belum bisa tersambung', 'Periksa internet. Vosir akan mencoba lagi sendiri.');
+  }
   B.status(v => { if (S.online === v) return; S.online = v; if (v) { document.querySelector('.stat[role=status]')?.remove(); } else if (!S.sheet && S.at === 'list') draw(); });
   for (const p of P.people) pasang(p).catch(() => {});
   B.on('kotak/' + B.uid, async v => {
