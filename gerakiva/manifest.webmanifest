@@ -1,0 +1,20 @@
+{
+ "name": "Kantor Virtual Gerakiva",
+ "short_name": "Gerakiva",
+ "start_url": "./",
+ "display": "standalone",
+ "background_color": "#f6ede4",
+ "theme_color": "#69a946",
+ "icons": [
+  {
+   "src": "ikon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "ikon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}
